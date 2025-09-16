@@ -1,0 +1,502 @@
+import React, { useState, useEffect } from 'react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInWithCustomToken, onAuthStateChanged } from 'firebase/auth';
+import { getFirestore, doc, getDoc, addDoc, setDoc, updateDoc, deleteDoc, onSnapshot, collection, query, where } from 'firebase/firestore';
+
+// Tailwind CSS is loaded via a script tag in the HTML, so we don't need to import it.
+
+// --- Main App Component ---
+const App = () => {
+  const [currentPage, setCurrentPage] = useState('login');
+  const [userId, setUserId] = useState(null);
+  const [isAuthReady, setIsAuthReady] = useState(false);
+  const [patients, setPatients] = useState([]);
+  const [appointments, setAppointments] = useState([]);
+  const [vitals, setVitals] = useState([]);
+  const [records, setRecords] = useState([]);
+  const [billing, setBilling] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [loginError, setLoginError] = useState('');
+
+  // Firebase initialization and auth state management
+  useEffect(() => {
+    try {
+      // Use the provided global variables for Firebase configuration
+      const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+      const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+      const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+      const app = initializeApp(firebaseConfig);
+      const auth = getAuth(app);
+      const db = getFirestore(app);
+
+      const handleAuth = async () => {
+        setLoading(true);
+        if (initialAuthToken) {
+          try {
+            await signInWithCustomToken(auth, initialAuthToken);
+          } catch (error) {
+            console.error('Error signing in with custom token:', error);
+            await signInAnonymously(auth);
+          }
+        } else {
+          await signInAnonymously(auth);
+        }
+        setLoading(false);
+      };
+
+      handleAuth();
+
+      // Listen for auth state changes and set the user ID
+      const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
+        if (user) {
+          setUserId(user.uid);
+          setIsAuthReady(true);
+          setCurrentPage('dashboard');
+        } else {
+          setUserId(null);
+          setIsAuthReady(true);
+          setCurrentPage('login');
+        }
+      });
+
+      return () => {
+        unsubscribeAuth();
+      };
+    } catch (error) {
+      console.error("Firebase initialization failed:", error);
+    }
+  }, []);
+
+  // Firestore listeners for real-time data
+  useEffect(() => {
+    if (!isAuthReady || !userId) return;
+
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+    const db = getFirestore(initializeApp(JSON.parse(__firebase_config)));
+
+    const collections = ['patients', 'appointments', 'vitals', 'medicalrecords', 'billing'];
+    const unsubscribers = collections.map(collectionName => {
+      const q = query(collection(db, `artifacts/${appId}/users/${userId}/${collectionName}`));
+      return onSnapshot(q, (snapshot) => {
+        const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        switch (collectionName) {
+          case 'patients':
+            setPatients(data);
+            break;
+          case 'appointments':
+            setAppointments(data);
+            break;
+          case 'vitals':
+            setVitals(data);
+            break;
+          case 'medicalrecords':
+            setRecords(data);
+            break;
+          case 'billing':
+            setBilling(data);
+            break;
+          default:
+            break;
+        }
+      });
+    });
+
+    return () => unsubscribers.forEach(unsub => unsub());
+  }, [isAuthReady, userId]);
+
+  // Handle manual login (for a different user, not needed here but good practice)
+  const handleLogin = (username, password) => {
+    setLoginError('This app uses a token for authentication and does not support manual username/password login.');
+  };
+
+  // Log out function
+  const handleLogout = async () => {
+    const auth = getAuth();
+    await auth.signOut();
+    setCurrentPage('login');
+  };
+
+  // Render different pages based on state
+  const renderPage = () => {
+    if (loading) {
+      return (
+        <div className="flex items-center justify-center min-h-screen bg-gray-100 dark:bg-gray-900">
+          <p className="text-xl text-gray-800 dark:text-gray-200">Loading...</p>
+        </div>
+      );
+    }
+    
+    switch (currentPage) {
+      case 'login':
+        return <LoginPage onLogin={handleLogin} error={loginError} />;
+      case 'dashboard':
+        return <DashboardPage onNavigate={setCurrentPage} onLogout={handleLogout} userId={userId} />;
+      case 'patients':
+        return <PatientsPage patients={patients} onNavigate={setCurrentPage} userId={userId} />;
+      case 'appointments':
+        return <AppointmentsPage appointments={appointments} onNavigate={setCurrentPage} userId={userId} />;
+      case 'vitals':
+        return <VitalsPage vitals={vitals} onNavigate={setCurrentPage} userId={userId} />;
+      case 'records':
+        return <RecordsPage records={records} onNavigate={setCurrentPage} userId={userId} />;
+      case 'billing':
+        return <BillingPage billing={billing} onNavigate={setCurrentPage} userId={userId} />;
+      default:
+        return <LoginPage onLogin={handleLogin} error={loginError} />;
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-gray-100 dark:bg-gray-900 text-gray-900 dark:text-gray-100 font-sans">
+      <style>
+        {`
+          @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+          body { font-family: 'Inter', sans-serif; }
+        `}
+      </style>
+      <script src="https://cdn.tailwindcss.com"></script>
+      {renderPage()}
+    </div>
+  );
+};
+
+// --- Page Components ---
+
+const LoginPage = ({ onLogin, error }) => {
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    onLogin(username, password);
+  };
+
+  return (
+    <div className="flex items-center justify-center min-h-screen bg-gray-100 dark:bg-gray-900">
+      <div className="w-full max-w-sm p-8 space-y-6 bg-white dark:bg-gray-800 rounded-xl shadow-2xl">
+        <h2 className="text-2xl font-bold text-center">iClinic</h2>
+        <p className="text-center text-sm text-gray-500 dark:text-gray-400">Login is automatic via Canvas token.</p>
+        <p className="text-center text-sm text-red-500">{error}</p>
+      </div>
+    </div>
+  );
+};
+
+const DashboardPage = ({ onNavigate, onLogout, userId }) => (
+  <div className="min-h-screen flex flex-col items-center justify-center bg-gray-100 dark:bg-gray-900 p-4">
+    <div className="w-full max-w-4xl p-8 bg-white dark:bg-gray-800 rounded-xl shadow-2xl space-y-6">
+      <div className="flex justify-between items-center">
+        <h1 className="text-3xl font-bold">Dashboard</h1>
+        <button
+          onClick={onLogout}
+          className="px-4 py-2 bg-red-500 text-white rounded-lg hover:bg-red-600 transition-colors"
+        >
+          Logout
+        </button>
+      </div>
+      <p className="text-sm text-gray-500 dark:text-gray-400">User ID: {userId}</p>
+      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-6">
+        <NavLink title="Patients" onClick={() => onNavigate('patients')} />
+        <NavLink title="Appointments" onClick={() => onNavigate('appointments')} />
+        <NavLink title="Medical Records" onClick={() => onNavigate('records')} />
+        <NavLink title="Vitals" onClick={() => onNavigate('vitals')} />
+        <NavLink title="Billing" onClick={() => onNavigate('billing')} />
+      </div>
+    </div>
+  </div>
+);
+
+const NavLink = ({ title, onClick }) => (
+  <button
+    onClick={onClick}
+    className="p-6 bg-gray-50 dark:bg-gray-700 rounded-lg shadow-md hover:bg-gray-200 dark:hover:bg-gray-600 transition-colors duration-300 transform hover:scale-105"
+  >
+    <h3 className="text-xl font-semibold">{title}</h3>
+  </button>
+);
+
+// --- Data Management Pages ---
+
+const PatientsPage = ({ patients, onNavigate, userId }) => {
+  const [form, setForm] = useState({ name: '', age: '', gender: '', contact: '' });
+
+  const handleChange = (e) => setForm({ ...form, [e.target.name]: e.target.value });
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    const app = initializeApp(JSON.parse(__firebase_config));
+    const db = getFirestore(app);
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+    
+    try {
+      await addDoc(collection(db, `artifacts/${appId}/users/${userId}/patients`), form);
+      setForm({ name: '', age: '', gender: '', contact: '' });
+    } catch (e) {
+      console.error("Error adding document: ", e);
+    }
+  };
+
+  return (
+    <div className="min-h-screen p-4 flex flex-col items-center bg-gray-100 dark:bg-gray-900">
+      <div className="w-full max-w-4xl p-8 bg-white dark:bg-gray-800 rounded-xl shadow-2xl space-y-6">
+        <h1 className="text-3xl font-bold">Patients</h1>
+        <button
+          onClick={() => onNavigate('dashboard')}
+          className="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 transition-colors"
+        >
+          &larr; Back to Dashboard
+        </button>
+        <p className="text-sm text-gray-500 dark:text-gray-400">User ID: {userId}</p>
+        <div className="space-y-4">
+          <h2 className="text-2xl font-semibold">Add New Patient</h2>
+          <form onSubmit={handleSubmit} className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <input type="text" name="name" value={form.name} onChange={handleChange} placeholder="Name" required className="p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600" />
+            <input type="number" name="age" value={form.age} onChange={handleChange} placeholder="Age" required className="p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600" />
+            <input type="text" name="gender" value={form.gender} onChange={handleChange} placeholder="Gender" required className="p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600" />
+            <input type="text" name="contact" value={form.contact} onChange={handleChange} placeholder="Contact" required className="p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600" />
+            <button type="submit" className="col-span-1 md:col-span-2 px-4 py-2 bg-green-500 text-white rounded-lg hover:bg-green-600 transition-colors">Add Patient</button>
+          </form>
+        </div>
+        <div>
+          <h2 className="text-2xl font-semibold">Patient List</h2>
+          <ul className="mt-4 space-y-2">
+            {patients.length > 0 ? (
+              patients.map(p => (
+                <li key={p.id} className="p-4 bg-gray-50 dark:bg-gray-700 rounded-lg shadow">
+                  {p.name} ({p.age}), {p.gender} - Contact: {p.contact}
+                </li>
+              ))
+            ) : (
+              <p>No patients added yet.</p>
+            )}
+          </ul>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const AppointmentsPage = ({ appointments, onNavigate, userId }) => {
+  const [form, setForm] = useState({ date: '', reason: '' });
+  const handleChange = (e) => setForm({ ...form, [e.target.name]: e.target.value });
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    const app = initializeApp(JSON.parse(__firebase_config));
+    const db = getFirestore(app);
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+    try {
+      await addDoc(collection(db, `artifacts/${appId}/users/${userId}/appointments`), form);
+      setForm({ date: '', reason: '' });
+    } catch (e) {
+      console.error("Error adding document: ", e);
+    }
+  };
+
+  return (
+    <div className="min-h-screen p-4 flex flex-col items-center bg-gray-100 dark:bg-gray-900">
+      <div className="w-full max-w-4xl p-8 bg-white dark:bg-gray-800 rounded-xl shadow-2xl space-y-6">
+        <h1 className="text-3xl font-bold">Appointments</h1>
+        <button
+          onClick={() => onNavigate('dashboard')}
+          className="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 transition-colors"
+        >
+          &larr; Back to Dashboard
+        </button>
+        <p className="text-sm text-gray-500 dark:text-gray-400">User ID: {userId}</p>
+        <div className="space-y-4">
+          <h2 className="text-2xl font-semibold">Add New Appointment</h2>
+          <form onSubmit={handleSubmit} className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <input type="date" name="date" value={form.date} onChange={handleChange} required className="p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600" />
+            <input type="text" name="reason" value={form.reason} onChange={handleChange} placeholder="Reason" required className="p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600" />
+            <button type="submit" className="col-span-1 md:col-span-2 px-4 py-2 bg-green-500 text-white rounded-lg hover:bg-green-600 transition-colors">Add Appointment</button>
+          </form>
+        </div>
+        <div>
+          <h2 className="text-2xl font-semibold">Appointment List</h2>
+          <ul className="mt-4 space-y-2">
+            {appointments.length > 0 ? (
+              appointments.map(a => (
+                <li key={a.id} className="p-4 bg-gray-50 dark:bg-gray-700 rounded-lg shadow">
+                  Date: {a.date}, Reason: {a.reason}, Status: {a.status || 'scheduled'}
+                </li>
+              ))
+            ) : (
+              <p>No appointments scheduled yet.</p>
+            )}
+          </ul>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const VitalsPage = ({ vitals, onNavigate, userId }) => {
+  const [form, setForm] = useState({ bloodPressure: '', heartRate: '', vision: '' });
+  const handleChange = (e) => setForm({ ...form, [e.target.name]: e.target.value });
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    const app = initializeApp(JSON.parse(__firebase_config));
+    const db = getFirestore(app);
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+    try {
+      await addDoc(collection(db, `artifacts/${appId}/users/${userId}/vitals`), form);
+      setForm({ bloodPressure: '', heartRate: '', vision: '' });
+    } catch (e) {
+      console.error("Error adding document: ", e);
+    }
+  };
+
+  return (
+    <div className="min-h-screen p-4 flex flex-col items-center bg-gray-100 dark:bg-gray-900">
+      <div className="w-full max-w-4xl p-8 bg-white dark:bg-gray-800 rounded-xl shadow-2xl space-y-6">
+        <h1 className="text-3xl font-bold">Vitals</h1>
+        <button
+          onClick={() => onNavigate('dashboard')}
+          className="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 transition-colors"
+        >
+          &larr; Back to Dashboard
+        </button>
+        <p className="text-sm text-gray-500 dark:text-gray-400">User ID: {userId}</p>
+        <div className="space-y-4">
+          <h2 className="text-2xl font-semibold">Add New Vitals</h2>
+          <form onSubmit={handleSubmit} className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <input type="text" name="bloodPressure" value={form.bloodPressure} onChange={handleChange} placeholder="Blood Pressure" required className="p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600" />
+            <input type="text" name="heartRate" value={form.heartRate} onChange={handleChange} placeholder="Heart Rate" required className="p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600" />
+            <input type="text" name="vision" value={form.vision} onChange={handleChange} placeholder="Vision" required className="p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600" />
+            <button type="submit" className="col-span-1 md:col-span-2 px-4 py-2 bg-green-500 text-white rounded-lg hover:bg-green-600 transition-colors">Add Vitals</button>
+          </form>
+        </div>
+        <div>
+          <h2 className="text-2xl font-semibold">Vitals List</h2>
+          <ul className="mt-4 space-y-2">
+            {vitals.length > 0 ? (
+              vitals.map(v => (
+                <li key={v.id} className="p-4 bg-gray-50 dark:bg-gray-700 rounded-lg shadow">
+                  BP: {v.bloodPressure}, HR: {v.heartRate}, Vision: {v.vision}
+                </li>
+              ))
+            ) : (
+              <p>No vitals added yet.</p>
+            )}
+          </ul>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const RecordsPage = ({ records, onNavigate, userId }) => {
+  const [form, setForm] = useState({ diagnosis: '', prescription: '', notes: '' });
+  const handleChange = (e) => setForm({ ...form, [e.target.name]: e.target.value });
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    const app = initializeApp(JSON.parse(__firebase_config));
+    const db = getFirestore(app);
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+    try {
+      await addDoc(collection(db, `artifacts/${appId}/users/${userId}/medicalrecords`), form);
+      setForm({ diagnosis: '', prescription: '', notes: '' });
+    } catch (e) {
+      console.error("Error adding document: ", e);
+    }
+  };
+
+  return (
+    <div className="min-h-screen p-4 flex flex-col items-center bg-gray-100 dark:bg-gray-900">
+      <div className="w-full max-w-4xl p-8 bg-white dark:bg-gray-800 rounded-xl shadow-2xl space-y-6">
+        <h1 className="text-3xl font-bold">Medical Records</h1>
+        <button
+          onClick={() => onNavigate('dashboard')}
+          className="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 transition-colors"
+        >
+          &larr; Back to Dashboard
+        </button>
+        <p className="text-sm text-gray-500 dark:text-gray-400">User ID: {userId}</p>
+        <div className="space-y-4">
+          <h2 className="text-2xl font-semibold">Add New Record</h2>
+          <form onSubmit={handleSubmit} className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <input type="text" name="diagnosis" value={form.diagnosis} onChange={handleChange} placeholder="Diagnosis" required className="p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600" />
+            <input type="text" name="prescription" value={form.prescription} onChange={handleChange} placeholder="Prescription" required className="p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600" />
+            <textarea name="notes" value={form.notes} onChange={handleChange} placeholder="Notes" required className="p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 col-span-1 md:col-span-2" />
+            <button type="submit" className="col-span-1 md:col-span-2 px-4 py-2 bg-green-500 text-white rounded-lg hover:bg-green-600 transition-colors">Add Record</button>
+          </form>
+        </div>
+        <div>
+          <h2 className="text-2xl font-semibold">Medical Records List</h2>
+          <ul className="mt-4 space-y-2">
+            {records.length > 0 ? (
+              records.map(r => (
+                <li key={r.id} className="p-4 bg-gray-50 dark:bg-gray-700 rounded-lg shadow">
+                  Diagnosis: {r.diagnosis}, Prescription: {r.prescription}, Notes: {r.notes}
+                </li>
+              ))
+            ) : (
+              <p>No records added yet.</p>
+            )}
+          </ul>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const BillingPage = ({ billing, onNavigate, userId }) => {
+  const [form, setForm] = useState({ amount: '', status: '' });
+  const handleChange = (e) => setForm({ ...form, [e.target.name]: e.target.value });
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    const app = initializeApp(JSON.parse(__firebase_config));
+    const db = getFirestore(app);
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+    try {
+      await addDoc(collection(db, `artifacts/${appId}/users/${userId}/billing`), form);
+      setForm({ amount: '', status: '' });
+    } catch (e) {
+      console.error("Error adding document: ", e);
+    }
+  };
+
+  return (
+    <div className="min-h-screen p-4 flex flex-col items-center bg-gray-100 dark:bg-gray-900">
+      <div className="w-full max-w-4xl p-8 bg-white dark:bg-gray-800 rounded-xl shadow-2xl space-y-6">
+        <h1 className="text-3xl font-bold">Billing</h1>
+        <button
+          onClick={() => onNavigate('dashboard')}
+          className="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 transition-colors"
+        >
+          &larr; Back to Dashboard
+        </button>
+        <p className="text-sm text-gray-500 dark:text-gray-400">User ID: {userId}</p>
+        <div className="space-y-4">
+          <h2 className="text-2xl font-semibold">Add New Bill</h2>
+          <form onSubmit={handleSubmit} className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <input type="number" name="amount" value={form.amount} onChange={handleChange} placeholder="Amount" required className="p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600" />
+            <input type="text" name="status" value={form.status} onChange={handleChange} placeholder="Status" required className="p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600" />
+            <button type="submit" className="col-span-1 md:col-span-2 px-4 py-2 bg-green-500 text-white rounded-lg hover:bg-green-600 transition-colors">Add Bill</button>
+          </form>
+        </div>
+        <div>
+          <h2 className="text-2xl font-semibold">Billing List</h2>
+          <ul className="mt-4 space-y-2">
+            {billing.length > 0 ? (
+              billing.map(b => (
+                <li key={b.id} className="p-4 bg-gray-50 dark:bg-gray-700 rounded-lg shadow">
+                  Amount: ${b.amount}, Status: {b.status}
+                </li>
+              ))
+            ) : (
+              <p>No bills added yet.</p>
+            )}
+          </ul>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default App;
